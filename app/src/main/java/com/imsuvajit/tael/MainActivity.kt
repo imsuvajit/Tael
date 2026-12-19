@@ -172,6 +172,7 @@ import com.imsuvajit.tael.ui.SyncSettingsCard
 import com.imsuvajit.tael.ui.ThemeSettings
 import com.imsuvajit.tael.ui.TransactionDetailsDialog
 import com.imsuvajit.tael.ui.TransactionEditorDialog
+import com.imsuvajit.tael.ui.WelcomeScreen
 import com.imsuvajit.tael.ui.formatCompactDate
 import com.imsuvajit.tael.ui.formatDisplayMoney
 import com.imsuvajit.tael.ui.formatMoney
@@ -233,6 +234,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_PROCESS_TOKEN = "app_lock_process_token"
         private const val KEY_IS_APP_LOCKED = "app_lock_is_locked"
         private const val KEY_IS_LEGACY_AUTH_ACTIVE = "app_lock_legacy_auth_active"
+        private const val KEY_EXTERNAL_PICKER_ELAPSED = "app_lock_external_picker_elapsed"
         private const val EXTERNAL_PICKER_GRACE_MS = 120_000L // 2 minutes
         private const val EXTERNAL_PICKER_LAUNCH_WINDOW_MS = 5_000L
         private const val MAX_CRASH_LOG_CHARS = 16_000
@@ -319,6 +321,7 @@ class MainActivity : ComponentActivity() {
         if (isSameProcessConfigChange) {
             isLegacyAuthActive = savedInstanceState.getBoolean(KEY_IS_LEGACY_AUTH_ACTIVE, false)
             isAuthPromptActive = isLegacyAuthActive
+            externalPickerLaunchedAtElapsed = savedInstanceState.getLong(KEY_EXTERNAL_PICKER_ELAPSED, 0L)
         }
         if (shouldRequireLock()) {
             isAppLocked = if (isSameProcessConfigChange) {
@@ -336,6 +339,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MoneyViewModel = viewModel()
             val uiState by vm.uiState.collectAsState()
+            val onboardingCompleted by vm.onboardingCompleted.collectAsState()
             val deviceSecure = remember(resumeSignal) { isDeviceSecure() }
 
             LaunchedEffect(resumeSignal) {
@@ -359,17 +363,53 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    TaelApp(
-                        vm = vm,
-                        resumeSignal = resumeSignal,
-                        quickAddType = if (isAppLocked) null else pendingQuickAddType,
-                        onQuickAddConsumed = { pendingQuickAddType = null },
-                        onLaunchingExternalPicker = {
-                            externalPickerLaunchedAtElapsed = SystemClock.elapsedRealtime()
-                        },
-                        onAppLockChanged = { updateWindowSecurity() },
-                        isDeviceSecure = deviceSecure
-                    )
+                    if (!onboardingCompleted) {
+                        val syncConfig by vm.syncConfig.collectAsState()
+                        val syncStatus by vm.syncStatus.collectAsState()
+                        val isSyncing by vm.isSyncing.collectAsState()
+                        val isBackingUp by vm.isBackingUp.collectAsState()
+
+                        WelcomeScreen(
+                            currencySymbol = uiState.currencySymbol,
+                            currencyCode = uiState.currencyCode,
+                            themeSettings = uiState.themeSettings,
+                            isCloudConfigured = syncConfig.provider != SyncProviderType.NONE,
+                            isCloudBusy = isSyncing || isBackingUp,
+                            onCurrencyChange = { symbol, code -> vm.setCurrency(symbol, code) },
+                            onThemeChange = { vm.updateThemeSettings(it) },
+                            onLaunchingExternalPicker = {
+                                externalPickerLaunchedAtElapsed = SystemClock.elapsedRealtime()
+                            },
+                            onImportBackup = { uri, format -> vm.importFromUri(uri, format) },
+                            cloudSyncContent = {
+                                SyncSettingsCard(
+                                    config = syncConfig,
+                                    status = syncStatus,
+                                    isSyncing = isSyncing,
+                                    isBackingUp = isBackingUp,
+                                    onSyncNow = { vm.triggerManualSync() },
+                                    onBackupNow = { vm.triggerCloudBackup() },
+                                    onListBackups = { vm.listCloudBackups() },
+                                    onRestoreBackup = { vm.restoreCloudBackup(it) },
+                                    onSaveConfig = { vm.saveSyncConfig(it) },
+                                    onTestConnection = { vm.testSyncConnection(it) }
+                                )
+                            },
+                            onFinish = { vm.completeOnboarding() }
+                        )
+                    } else {
+                        TaelApp(
+                            vm = vm,
+                            resumeSignal = resumeSignal,
+                            quickAddType = if (isAppLocked) null else pendingQuickAddType,
+                            onQuickAddConsumed = { pendingQuickAddType = null },
+                            onLaunchingExternalPicker = {
+                                externalPickerLaunchedAtElapsed = SystemClock.elapsedRealtime()
+                            },
+                            onAppLockChanged = { updateWindowSecurity() },
+                            isDeviceSecure = deviceSecure
+                        )
+                    }
 
                     if (isAppLocked) {
                         AppLockOverlay(
@@ -379,7 +419,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                crashLog?.let { log ->
+                if (!isAppLocked) {
+                    crashLog?.let { log ->
                     val context = LocalContext.current
                     AlertDialog(
                         onDismissRequest = {
@@ -411,6 +452,7 @@ class MainActivity : ComponentActivity() {
                             }) { Text("Dismiss") }
                         }
                     )
+                    }
                 }
             }
         }
@@ -421,6 +463,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(KEY_PROCESS_TOKEN, PROCESS_TOKEN)
         outState.putBoolean(KEY_IS_APP_LOCKED, isAppLocked)
         outState.putBoolean(KEY_IS_LEGACY_AUTH_ACTIVE, isLegacyAuthActive)
+        outState.putLong(KEY_EXTERNAL_PICKER_ELAPSED, externalPickerLaunchedAtElapsed)
     }
 
     override fun onNewIntent(intent: Intent) {
