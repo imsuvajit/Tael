@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_expense"
+        android:shortcutId="add_expense"
+        android:shortcutLongLabel="@string/shortcut_add_expense"
+        android:shortcutShortLabel="@string/shortcut_add_expense">
+        <intent
+            android:action="com.imsuvajit.tael.ACTION_QUICK_ADD"
+            android:targetClass="com.imsuvajit.tael.MainActivity"
+            android:targetPackage="com.imsuvajit.tael">
+            <extra
+                android:name="quick_add_type"
+                android:value="EXPENSE" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_income"
+        android:shortcutId="add_income"
+        android:shortcutLongLabel="@string/shortcut_add_income"
+        android:shortcutShortLabel="@string/shortcut_add_income">
+        <intent
+            android:action="com.imsuvajit.tael.ACTION_QUICK_ADD"
+            android:targetClass="com.imsuvajit.tael.MainActivity"
+            android:targetPackage="com.imsuvajit.tael">
+            <extra
+                android:name="quick_add_type"
+                android:value="INCOME" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle grounding shadow behind wallet -->
+    <path
+        android:fillColor="#2E000000"
+        android:pathData="M35,42.9 L73,42.9 C75.76,42.9 78,45.14 78,47.9 L78,71.9 C78,74.66 75.76,76.9 73,76.9 L35,76.9 C32.24,76.9 30,74.66 30,71.9 L30,47.9 C30,45.14 32.24,42.9 35,42.9 Z" />
+
+    <!-- Wallet outer back shell -->
+    <path
+        android:fillColor="#F5F1E6"
+        android:pathData="M35,41.5 L73,41.5 C75.76,41.5 78,43.74 78,46.5 L78,70.5 C78,73.26 75.76,75.5 73,75.5 L35,75.5 C32.24,75.5 30,73.26 30,70.5 L30,46.5 C30,43.74 32.24,41.5 35,41.5 Z" />
+
+    <!-- Recessed inner pocket cavity -->
+    <path
+        android:fillColor="#E3DAC5"
+        android:pathData="M35.2,43.5 L72.8,43.5 C74.57,43.5 76,44.93 76,46.7 L76,64 L32,64 L32,46.7 C32,44.93 33.43,43.5 35.2,43.5 Z" />
+
+    <!-- Left coin (warm gold) -->
+    <path
+        android:fillColor="#E3A240"
+        android:pathData="M46.2,32.5 A11.2,11.2 0 1,0 46.2,54.9 A11.2,11.2 0 1,0 46.2,32.5 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#CC8B2D"
+        android:strokeWidth="1.2"
+        android:pathData="M46.2,35.2 A8.5,8.5 0 1,0 46.2,52.2 A8.5,8.5 0 1,0 46.2,35.2 Z" />
+
+    <!-- Subtle overlap shadow under right coin -->
+    <path
+        android:fillColor="#1A000000"
+        android:pathData="M60.2,38.8 A10.6,10.6 0 1,0 60.2,60.0 A10.6,10.6 0 1,0 60.2,38.8 Z" />
+
+    <!-- Right coin (champagne sand) -->
+    <path
+        android:fillColor="#D8C39C"
+        android:pathData="M60.8,38.4 A10.6,10.6 0 1,0 60.8,59.6 A10.6,10.6 0 1,0 60.8,38.4 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#BEA87F"
+        android:strokeWidth="1.2"
+        android:pathData="M60.8,41.0 A8.0,8.0 0 1,0 60.8,57.0 A8.0,8.0 0 1,0 60.8,41.0 Z" />
+
+    <!-- Soft lip shadow along diagonal pocket edge -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#14000000"
+        android:strokeWidth="1.2"
+        android:pathData="M31.2,48.4 C31.8,49.2 32.8,49.7 34.2,49.9 L73.4,56.1 C75.5,56.4 76.9,57.4 77.5,58.8" />
+
+    <!-- Wallet front angled pocket flap -->
+    <path
+        android:fillColor="#FAF7F0"
+        android:pathData="M30,46.5 C30,48.7 31.4,49.6 34.2,50.1 L73.4,56.3 C76.4,56.8 78,58.4 78,61.0 L78,70.5 C78,73.26 75.76,75.5 73,75.5 L35,75.5 C32.24,75.5 30,73.26 30,70.5 Z" />
+</vector>

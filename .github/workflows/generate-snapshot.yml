@@ -1,0 +1,226 @@
+name: Generate Codebase Snapshot
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  pack-snapshot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth=1 --branch "${{ github.ref_name }}" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
+
+      - name: Pack source files into split Markdown snapshots
+        run: |
+          python3 - << 'EOF'
+          import os
+          from datetime import datetime, timezone
+
+          OUTPUT_DIR = "snapshot_out"
+          MAX_FILE_BYTES = 512 * 1024   # Skip individual files larger than 512 KB
+          MAX_PART_BYTES = 200 * 1024   # Split into a new .md file around every ~200 KB (~50k tokens)
+
+          INCLUDE_EXTS = {
+              ".kt", ".kts", ".java", ".xml", ".gradle",
+              ".properties", ".pro", ".toml", ".json",
+              ".yml", ".yaml", ".md", ".sh"
+          }
+
+          EXCLUDE_DIRS = {
+              ".git", ".gradle", ".idea", ".cxx",
+              "build", "captures", "node_modules", "__pycache__",
+              OUTPUT_DIR
+          }
+
+          EXCLUDE_FILES = {
+              "local.properties",
+              "secrets.properties",
+              "google-services.json",
+              "gradlew",
+              "gradlew.bat",
+          }
+
+          LANG_MAP = {
+              ".kt": "kotlin",
+              ".kts": "kotlin",
+              ".java": "java",
+              ".xml": "xml",
+              ".gradle": "groovy",
+              ".properties": "properties",
+              ".pro": "text",
+              ".toml": "toml",
+              ".json": "json",
+              ".yml": "yaml",
+              ".yaml": "yaml",
+              ".md": "markdown",
+              ".sh": "bash",
+          }
+
+          def is_secret_file(filename: str) -> bool:
+              lower = filename.lower()
+              return (
+                  lower in EXCLUDE_FILES
+                  or lower.startswith(".env")
+                  or lower.endswith((".jks", ".keystore", ".p12", ".pem", ".key"))
+              )
+
+          def estimate_tokens(text: str) -> int:
+              # ~4 characters per token is a reliable estimate for code
+              return max(1, len(text) // 4)
+
+          os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+          file_entries = []
+          skipped_large = []
+
+          for root, dirs, files in os.walk("."):
+              dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
+              for f in sorted(files):
+                  if is_secret_file(f):
+                      continue
+                  ext = os.path.splitext(f)[1].lower()
+                  if ext not in INCLUDE_EXTS:
+                      continue
+                  rel_path = os.path.relpath(os.path.join(root, f), ".")
+                  size = os.path.getsize(rel_path)
+                  if size > MAX_FILE_BYTES:
+                      skipped_large.append((rel_path, size))
+                      continue
+                  try:
+                      with open(rel_path, "r", encoding="utf-8", errors="replace") as src:
+                          content = src.read()
+                  except OSError:
+                      continue
+
+                  fence = "```"
+                  while fence in content:
+                      fence += "`"
+
+                  lang = LANG_MAP.get(ext, "")
+                  block = f"## `{rel_path}`\n\n{fence}{lang}\n{content.rstrip()}\n{fence}\n\n"
+                  file_entries.append({
+                      "path": rel_path,
+                      "bytes": len(block.encode("utf-8")),
+                      "tokens": estimate_tokens(block),
+                      "block": block,
+                  })
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "repository")
+          sha = os.environ.get("GITHUB_SHA", "")[:12]
+          now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+          # Group file blocks into parts under MAX_PART_BYTES
+          parts = []
+          current_part = []
+          current_bytes = 0
+
+          for entry in file_entries:
+              if current_part and (current_bytes + entry["bytes"] > MAX_PART_BYTES):
+                  parts.append(current_part)
+                  current_part = []
+                  current_bytes = 0
+              current_part.append(entry)
+              current_bytes += entry["bytes"]
+
+          if current_part:
+              parts.append(current_part)
+
+          total_parts = max(1, len(parts))
+          part_stats = []
+
+          for idx, part_entries in enumerate(parts, start=1):
+              filename = (
+                  "codebase-snapshot.md"
+                  if total_parts == 1
+                  else f"codebase-snapshot-part-{idx}-of-{total_parts}.md"
+              )
+              out_path = os.path.join(OUTPUT_DIR, filename)
+
+              buf = []
+              buf.append(f"# Codebase Snapshot: {repo} (Part {idx}/{total_parts})\n\n")
+              buf.append(f"- **Commit:** `{sha}`\n")
+              buf.append(f"- **Generated:** {now}\n")
+              buf.append(f"- **Files in this part:** {len(part_entries)} (Total repo files: {len(file_entries)})\n\n")
+
+              if idx == 1:
+                  buf.append("## Full Repository File Tree\n\n```text\n")
+                  for e in file_entries:
+                      buf.append(f"{e['path']}\n")
+                  buf.append("```\n\n")
+
+              buf.append("## Files in This Part\n\n```text\n")
+              for e in part_entries:
+                  buf.append(f"{e['path']}\n")
+              buf.append("```\n\n---\n\n")
+
+              for e in part_entries:
+                  buf.append(e["block"])
+
+              full_text = "".join(buf)
+              with open(out_path, "w", encoding="utf-8") as out:
+                  out.write(full_text)
+
+              part_stats.append((
+                  filename,
+                  len(part_entries),
+                  len(full_text.encode("utf-8")),
+                  estimate_tokens(full_text),
+              ))
+
+          total_bytes = sum(p[2] for p in part_stats)
+          total_tokens = sum(p[3] for p in part_stats)
+          top_10 = sorted(file_entries, key=lambda e: e["bytes"], reverse=True)[:10]
+
+          # Build summary report
+          lines = [
+              f"### Codebase Snapshot Summary (`{sha}`)",
+              f"- **Total files packed:** {len(file_entries)}",
+              f"- **Total size:** {total_bytes / 1024:.1f} KB",
+              f"- **Estimated total tokens:** ~{total_tokens:,}",
+              f"- **Output parts:** {len(part_stats)}",
+              "",
+              "#### Output Files",
+              "| File | Included Files | Size | Est. Tokens |",
+              "|---|---:|---:|---:|",
+          ]
+          for fname, fcount, fbytes, ftokens in part_stats:
+              lines.append(f"| `{fname}` | {fcount} | {fbytes / 1024:.1f} KB | ~{ftokens:,} |")
+
+          lines += [
+              "",
+              "#### Top 10 Largest Files",
+              "| Rank | File | Size | Est. Tokens |",
+              "|---:|---|---:|---:|",
+          ]
+          for rank, e in enumerate(top_10, start=1):
+              lines.append(f"| {rank} | `{e['path']}` | {e['bytes'] / 1024:.1f} KB | ~{e['tokens']:,} |")
+
+          if skipped_large:
+              lines += ["", "#### Skipped (over 512 KB)"]
+              for path, size in skipped_large:
+                  lines.append(f"- `{path}` ({size / 1024:.1f} KB)")
+
+          summary_md = "\n".join(lines) + "\n"
+          print(summary_md)
+
+          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_file:
+              with open(summary_file, "a", encoding="utf-8") as sf:
+                  sf.write(summary_md)
+          EOF
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codebase-snapshot
+          path: snapshot_out/*.md
+          retention-days: 14
