@@ -47,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -187,6 +188,18 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
     private val db = MoneyDatabase.getInstance(application)
     private val dao = db.moneyDao()
     private val prefs = application.getSharedPreferences("tael_prefs", Context.MODE_PRIVATE)
+
+    private val initialOnboardingCompleted: Boolean = run {
+        if (prefs.contains("onboarding_completed")) {
+            prefs.getBoolean("onboarding_completed", false)
+        } else {
+            val isExistingUser = prefs.getBoolean("defaults_seeded", false)
+            prefs.edit().putBoolean("onboarding_completed", isExistingUser).apply()
+            isExistingUser
+        }
+    }
+    private val _onboardingCompleted = MutableStateFlow(initialOnboardingCompleted)
+    val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
 
     private val initialCurrencySymbol = prefs.getString("currency_symbol", "₹") ?: "₹"
     private val currencyFlow = MutableStateFlow(initialCurrencySymbol)
@@ -459,6 +472,11 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun completeOnboarding() {
+        prefs.edit().putBoolean("onboarding_completed", true).apply()
+        _onboardingCompleted.value = true
+    }
+
     fun refreshTodayDate() {
         val nowZone = ZoneId.systemDefault()
         val nowDate = LocalDate.now(nowZone)
@@ -640,6 +658,10 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 CloudBackupManager.createCloudBackup(getApplication())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Error details are recorded in SyncConfigStore by CloudBackupManager
             } finally {
                 syncStatus.value = syncStore.loadStatus()
                 isBackingUp.value = false
@@ -706,7 +728,8 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
                 var total = 0L
                 while (true) {
                     val read = input.read(buf)
-                    if (read <= 0) break
+                    if (read < 0) break
+                    if (read == 0) continue
                     total += read
                     if (total > MAX_IMPORT_BYTES) {
                         throw IllegalArgumentException("Selected file is too large to import (max 25 MB).")
@@ -716,7 +739,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
                 out.toByteArray()
             } ?: throw IllegalStateException("Could not read selected file.")
 
-            val text = String(bytes, Charsets.UTF_8)
+            val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
             val result = when (format) {
                 ImportFormat.TAEL_JSON -> BackupImporter.importJson(getApplication(), text)
                 ImportFormat.CASHEW_CSV, ImportFormat.EXPENSE_MANAGER_CSV ->
