@@ -14,8 +14,8 @@ android {
         applicationId = "com.imsuvajit.tael"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "3.50"
+        versionCode = 36
+        versionName = "3.60"
     }
 
     androidResources {

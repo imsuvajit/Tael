@@ -1,5 +1,6 @@
 package com.imsuvajit.tael.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,7 +18,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -134,7 +134,7 @@ fun SyncSettingsCard(
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    TaelSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -164,9 +164,13 @@ fun SyncSettingsCard(
                     )
                     if (config.provider != SyncProviderType.NONE) {
                         val isEncrypted = config.encryptionPassphrase.isNotBlank()
+                        val badgeAccent = if (isEncrypted) moneyColors.income else moneyColors.warning
                         Surface(
-                            color = (if (isEncrypted) moneyColors.income else moneyColors.warning).copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(10.dp)
+                            color = badgeAccent.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = if (moneyColors.isLiquidGlass) {
+                                BorderStroke(1.dp, badgeAccent.copy(alpha = 0.34f))
+                            } else null
                         ) {
                             Text(
                                 text = if (isEncrypted) "🔒 AES-256-GCM E2E Encrypted" else "⚠️ Unencrypted (tap Configure to set passphrase)",
@@ -537,12 +541,11 @@ private fun SyncConfigDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
+        TaelGlassDialogSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp
+            shape = MaterialTheme.shapes.extraLarge
         ) {
             Column(
                 modifier = Modifier

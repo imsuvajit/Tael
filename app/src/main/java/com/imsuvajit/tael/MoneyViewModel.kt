@@ -2,13 +2,7 @@ package com.imsuvajit.tael
 
 import android.app.Application
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
-import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -18,10 +12,11 @@ import com.imsuvajit.tael.data.CategoryEntity
 import com.imsuvajit.tael.data.ImportFormat
 import com.imsuvajit.tael.data.LoanDirection
 import com.imsuvajit.tael.data.LoanEntity
-import com.imsuvajit.tael.data.LoanItem
 import com.imsuvajit.tael.data.LoanPaymentEntity
+import com.imsuvajit.tael.data.MediaManager
 import com.imsuvajit.tael.data.MoneyDatabase
 import com.imsuvajit.tael.data.RecurringFrequency
+import com.imsuvajit.tael.data.RecurringProcessor
 import com.imsuvajit.tael.data.RecurringRuleEntity
 import com.imsuvajit.tael.data.TagEntity
 import com.imsuvajit.tael.data.TransactionEntity
@@ -40,6 +35,10 @@ import com.imsuvajit.tael.ui.AppDarkMode
 import com.imsuvajit.tael.ui.AppThemePreset
 import com.imsuvajit.tael.ui.ThemeSettings
 import com.imsuvajit.tael.widget.QuickAddWidgetProvider
+import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,131 +52,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.time.Instant
-import java.time.LocalDate
-import java.time.YearMonth
-import java.time.ZoneId
-import java.util.Locale
-import java.util.UUID
-import kotlin.math.max
-import kotlin.math.min
-
-enum class TransactionFormField(val label: String, val isRequired: Boolean) {
-    TYPE("Type (Expense / Income)", true),
-    AMOUNT("Amount & Calculator", true),
-    NOTE("Note", false),
-    CATEGORY("Category", true),
-    DATE_TIME("Date & Time", false),
-    SCREENSHOT("Screenshot / Receipt", false),
-    TAGS("Tags", false)
-}
-
-@Immutable
-data class TransactionFormConfig(
-    val order: List<TransactionFormField> = TransactionFormField.entries,
-    val hidden: Set<TransactionFormField> = emptySet()
-) {
-    fun isVisible(field: TransactionFormField): Boolean = field.isRequired || field !in hidden
-}
-
-@Immutable
-data class FrequentNoteSuggestion(
-    val text: String,
-    val count: Int
-)
-
-@Immutable
-data class TransactionItem(
-    val entity: TransactionEntity,
-    val category: CategoryEntity?,
-    val parentCategory: CategoryEntity?,
-    val tags: List<TagEntity>
-)
-
-@Immutable
-data class BudgetProgressItem(
-    val entity: BudgetEntity,
-    val category: CategoryEntity?,
-    val spentMinor: Long
-)
-
-@Immutable
-data class RecurringRuleItem(
-    val entity: RecurringRuleEntity,
-    val category: CategoryEntity?,
-    val parentCategory: CategoryEntity?,
-    val isDueNow: Boolean
-)
-
-@Immutable
-data class MoneyUiState(
-    val categories: List<CategoryEntity> = emptyList(),
-    val tags: List<TagEntity> = emptyList(),
-    val transactions: List<TransactionItem> = emptyList(),
-    val budgets: List<BudgetProgressItem> = emptyList(),
-    val recurringRules: List<RecurringRuleItem> = emptyList(),
-    val loans: List<LoanItem> = emptyList(),
-    val recentCategoryIds: List<String> = emptyList(),
-    val frequentCategoryIds: List<String> = emptyList(),
-    val frequentTagIds: List<String> = emptyList(),
-    val frequentNotes: List<FrequentNoteSuggestion> = emptyList(),
-    val currencySymbol: String = "₹",
-    val currencyCode: String = "INR",
-    val privacyMode: Boolean = false,
-    val appLockEnabled: Boolean = false,
-    val themeSettings: ThemeSettings = ThemeSettings(),
-    val formConfig: TransactionFormConfig = TransactionFormConfig(),
-    val currentDate: LocalDate = LocalDate.now()
-) {
-    val parentCategories: List<CategoryEntity>
-        get() = categories.filter { it.parentId == null }
-
-    fun subcategoriesOf(parentId: String): List<CategoryEntity> =
-        categories.filter { it.parentId == parentId }
-}
-
-private data class CoreDbSnapshot(
-    val categories: List<CategoryEntity>,
-    val transactions: List<TransactionEntity>,
-    val tags: List<TagEntity>,
-    val crossRefs: List<TransactionTagCrossRef>,
-    val budgets: List<BudgetEntity>
-)
-
-private data class LoansDbSnapshot(
-    val loans: List<LoanEntity>,
-    val payments: List<LoanPaymentEntity>
-)
-
-private data class DisplayPrefsSnapshot(
-    val currencySymbol: String,
-    val currencyCode: String,
-    val privacyMode: Boolean,
-    val appLockEnabled: Boolean,
-    val themeSettings: ThemeSettings
-)
-
-private data class DateZoneContext(
-    val today: LocalDate,
-    val zone: ZoneId
-)
-
-private data class HydratedLedgerSnapshot(
-    val categories: List<CategoryEntity>,
-    val tags: List<TagEntity>,
-    val transactions: List<TransactionItem>,
-    val budgets: List<BudgetProgressItem>,
-    val recurringRules: List<RecurringRuleItem>,
-    val loans: List<LoanItem>,
-    val recentCategoryIds: List<String>,
-    val frequentCategoryIds: List<String>,
-    val frequentTagIds: List<String>,
-    val frequentNotes: List<FrequentNoteSuggestion>,
-    val currentDate: LocalDate
-)
 
 class MoneyViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -256,150 +130,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         dao.observeActiveRecurringRules(),
         loansDbFlow
     ) { core, dateZone, recurringRules, loansDb ->
-        val today = dateZone.today
-        val zone = dateZone.zone
-
-        val categoryMap = core.categories.associateBy { it.id }
-        val tagMap = core.tags.associateBy { it.id }
-        val tagsByTx = core.crossRefs.groupBy { it.transactionId }
-
-        val hydrated = core.transactions.map { tx ->
-            val cat = categoryMap[tx.categoryId]
-            val parent = cat?.parentId?.takeIf { it != cat.id }?.let { categoryMap[it] }
-            val txTags = tagsByTx[tx.id].orEmpty().mapNotNull { tagMap[it.tagId] }
-            TransactionItem(
-                entity = tx,
-                category = cat,
-                parentCategory = parent,
-                tags = txTags
-            )
-        }
-
-        val currentMonth = YearMonth.from(today)
-        val monthStartMillis = currentMonth.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val nextMonthStartMillis = currentMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-
-        var totalMonthExpense = 0L
-        val monthExpenseByCatId = HashMap<String, Long>()
-        for (item in hydrated) {
-            val tx = item.entity
-            if (tx.type == TransactionTypes.EXPENSE && tx.timestamp in monthStartMillis until nextMonthStartMillis) {
-                totalMonthExpense += tx.amountMinor
-                val catId = item.category?.id
-                if (catId != null) {
-                    monthExpenseByCatId[catId] = (monthExpenseByCatId[catId] ?: 0L) + tx.amountMinor
-                }
-                val parentId = item.parentCategory?.id
-                if (parentId != null && parentId != catId) {
-                    monthExpenseByCatId[parentId] = (monthExpenseByCatId[parentId] ?: 0L) + tx.amountMinor
-                }
-            }
-        }
-
-        val budgetItems = core.budgets
-            .filter { it.categoryId == null || it.categoryId in categoryMap }
-            .map { budget ->
-                val spent = if (budget.categoryId == null) {
-                    totalMonthExpense
-                } else {
-                    monthExpenseByCatId[budget.categoryId] ?: 0L
-                }
-                BudgetProgressItem(
-                    entity = budget,
-                    category = budget.categoryId?.let { categoryMap[it] },
-                    spentMinor = spent
-                )
-            }
-
-        val endOfToday = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
-        val ruleItems = recurringRules.map { rule ->
-            val cat = categoryMap[rule.categoryId]
-            val parent = cat?.parentId?.takeIf { it != cat.id }?.let { categoryMap[it] }
-            RecurringRuleItem(
-                entity = rule,
-                category = cat,
-                parentCategory = parent,
-                isDueNow = rule.nextDueDate <= endOfToday
-            )
-        }
-
-        val paymentsByLoan = loansDb.payments.groupBy { it.loanId }
-        val loanItems = loansDb.loans
-            .map { loan ->
-                val payments = paymentsByLoan[loan.id].orEmpty()
-                val paidMinor = payments.sumOf { it.amountMinor.coerceAtLeast(0L) }
-                val remainingMinor = (loan.principalMinor - paidMinor).coerceAtLeast(0L)
-                LoanItem(
-                    entity = loan,
-                    payments = payments,
-                    paidMinor = paidMinor,
-                    remainingMinor = remainingMinor,
-                    isSettled = remainingMinor == 0L
-                )
-            }
-            .sortedWith(
-                compareBy<LoanItem> { it.isSettled }
-                    .thenByDescending { it.entity.timestamp }
-            )
-
-        val recentIds = core.transactions
-            .asSequence()
-            .map { it.categoryId }
-            .filter { it in categoryMap }
-            .distinct()
-            .take(6)
-            .toList()
-
-        val catCounts = HashMap<String, Int>()
-        val catLatest = HashMap<String, Long>()
-        val tagCounts = HashMap<String, Int>()
-        val noteStats = LinkedHashMap<String, Pair<String, Int>>()
-
-        hydrated.forEach { item ->
-            val tx = item.entity
-            if (tx.categoryId.isNotBlank() && tx.categoryId in categoryMap) {
-                catCounts[tx.categoryId] = (catCounts[tx.categoryId] ?: 0) + 1
-                val prevTs = catLatest[tx.categoryId] ?: Long.MIN_VALUE
-                if (tx.timestamp > prevTs) catLatest[tx.categoryId] = tx.timestamp
-            }
-            item.tags.forEach { tag ->
-                tagCounts[tag.id] = (tagCounts[tag.id] ?: 0) + 1
-            }
-            val clean = tx.note?.trim().orEmpty()
-            if (clean.length >= 2) {
-                val normKey = clean.lowercase(Locale.ROOT)
-                val prev = noteStats[normKey]
-                noteStats[normKey] = if (prev == null) clean to 1 else prev.first to (prev.second + 1)
-            }
-        }
-
-        val frequentCategoryIds = catCounts.keys.sortedWith(
-            compareByDescending<String> { catCounts[it] ?: 0 }
-                .thenByDescending { catLatest[it] ?: Long.MIN_VALUE }
-        )
-        val frequentTagIds = tagCounts.entries
-            .sortedByDescending { it.value }
-            .map { it.key }
-        val frequentNotes = noteStats.values
-            .asSequence()
-            .filter { it.second >= 3 }
-            .sortedByDescending { it.second }
-            .map { FrequentNoteSuggestion(text = it.first, count = it.second) }
-            .toList()
-
-        HydratedLedgerSnapshot(
-            categories = core.categories,
-            tags = core.tags,
-            transactions = hydrated,
-            budgets = budgetItems,
-            recurringRules = ruleItems,
-            loans = loanItems,
-            recentCategoryIds = recentIds,
-            frequentCategoryIds = frequentCategoryIds,
-            frequentTagIds = frequentTagIds,
-            frequentNotes = frequentNotes,
-            currentDate = today
-        )
+        hydrateLedgerSnapshot(core, dateZone, recurringRules, loansDb)
     }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<MoneyUiState> = combine(
@@ -510,7 +241,8 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         return ThemeSettings(
             preset = runCatching { AppThemePreset.valueOf(presetName) }.getOrDefault(AppThemePreset.EMERALD),
             darkMode = runCatching { AppDarkMode.valueOf(darkName) }.getOrDefault(AppDarkMode.SYSTEM),
-            amoledBlack = prefs.getBoolean("theme_amoled", false)
+            amoledBlack = prefs.getBoolean("theme_amoled", false),
+            liquidGlass = prefs.getBoolean("theme_liquid_glass", false)
         )
     }
 
@@ -570,6 +302,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
             .putString("theme_preset", updated.preset.name)
             .putString("theme_dark_mode", updated.darkMode.name)
             .putBoolean("theme_amoled", updated.amoledBlack)
+            .putBoolean("theme_liquid_glass", updated.liquidGlass)
             .apply()
         themeFlow.value = updated
     }
@@ -768,7 +501,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             TransactionTypes.EXPENSE
         }
-        val cleanReceipt = sanitizeFilename(receiptFilename)
+        val cleanReceipt = MediaManager.sanitizeFilename(receiptFilename)
         val cleanTagIds = tagIds.filter { it.isNotBlank() }.distinct()
         viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -989,34 +722,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logRecurringRuleNow(ruleId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val zone = ZoneId.systemDefault()
-            val now = System.currentTimeMillis()
-            var logged = false
-            db.withTransaction {
-                val rule = dao.getAllRecurringRules().firstOrNull { it.id == ruleId && !it.isDeleted }
-                    ?: return@withTransaction
-                val dueLocalDate = Instant.ofEpochMilli(rule.nextDueDate).atZone(zone).toLocalDate()
-                val txId = deterministicRecurringTxId(rule.id, dueLocalDate)
-                val txNote = listOfNotNull(rule.title, rule.note).distinct().joinToString(" — ")
-                dao.upsertTransaction(
-                    TransactionEntity(
-                        id = txId,
-                        amountMinor = rule.amountMinor,
-                        type = rule.type,
-                        categoryId = rule.categoryId,
-                        note = txNote,
-                        timestamp = rule.nextDueDate.coerceAtMost(now),
-                        updatedAt = now
-                    )
-                )
-                dao.upsertRecurringRule(
-                    rule.copy(
-                        nextDueDate = advanceDueDate(rule.nextDueDate, rule.frequency, zone),
-                        updatedAt = now
-                    )
-                )
-                logged = true
-            }
+            val logged = RecurringProcessor.logRuleNow(db, ruleId)
             if (logged) {
                 QuickAddWidgetProvider.requestRefresh(getApplication())
                 withContext(Dispatchers.Main) { scheduleSyncAfterChange() }
@@ -1026,19 +732,7 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun skipRecurringRuleOnce(ruleId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val zone = ZoneId.systemDefault()
-            var skipped = false
-            db.withTransaction {
-                val rule = dao.getAllRecurringRules().firstOrNull { it.id == ruleId && !it.isDeleted }
-                    ?: return@withTransaction
-                dao.upsertRecurringRule(
-                    rule.copy(
-                        nextDueDate = advanceDueDate(rule.nextDueDate, rule.frequency, zone),
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-                skipped = true
-            }
+            val skipped = RecurringProcessor.skipRuleOnce(db, ruleId)
             if (skipped) {
                 withContext(Dispatchers.Main) { scheduleSyncAfterChange() }
             }
@@ -1052,64 +746,8 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun processDueAutoPostRules(): Boolean {
-        val zone = ZoneId.systemDefault()
-        val endOfToday = LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
-        var postedAny = false
-        db.withTransaction {
-            val dueRules = dao.getAllRecurringRules().filter { !it.isDeleted && it.autoPost && it.nextDueDate <= endOfToday }
-            if (dueRules.isEmpty()) return@withTransaction
-
-            val now = System.currentTimeMillis()
-            val createdTxs = mutableListOf<TransactionEntity>()
-            val updatedRules = mutableListOf<RecurringRuleEntity>()
-
-            dueRules.forEach { rule ->
-                var due = rule.nextDueDate
-                var guard = 0
-                while (due <= endOfToday && guard < 12) {
-                    val dueLocalDate = Instant.ofEpochMilli(due).atZone(zone).toLocalDate()
-                    val txId = deterministicRecurringTxId(rule.id, dueLocalDate)
-                    val txNote = listOfNotNull(rule.title, rule.note).distinct().joinToString(" — ")
-                    createdTxs.add(
-                        TransactionEntity(
-                            id = txId,
-                            amountMinor = rule.amountMinor,
-                            type = rule.type,
-                            categoryId = rule.categoryId,
-                            note = txNote,
-                            timestamp = due.coerceAtMost(now),
-                            updatedAt = now
-                        )
-                    )
-                    due = advanceDueDate(due, rule.frequency, zone)
-                    guard++
-                }
-                updatedRules.add(rule.copy(nextDueDate = due, updatedAt = now))
-            }
-
-            if (createdTxs.isNotEmpty()) {
-                dao.upsertTransactions(createdTxs)
-                dao.upsertRecurringRules(updatedRules)
-                postedAny = true
-            }
-        }
-        return postedAny
-    }
-
-    private fun deterministicRecurringTxId(ruleId: String, dueDate: LocalDate): String {
-        return UUID.nameUUIDFromBytes("tael_recurring:$ruleId:$dueDate".toByteArray(Charsets.UTF_8)).toString()
-    }
-
-    private fun advanceDueDate(currentMillis: Long, frequency: String, zone: ZoneId): Long {
-        val date = Instant.ofEpochMilli(currentMillis).atZone(zone).toLocalDate()
-        val next = when (frequency) {
-            RecurringFrequency.WEEKLY -> date.plusWeeks(1)
-            RecurringFrequency.YEARLY -> date.plusYears(1)
-            else -> date.plusMonths(1)
-        }
-        return next.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
-    }
+    private suspend fun processDueAutoPostRules(): Boolean =
+        RecurringProcessor.processDueAutoPostRules(db)
 
     fun saveLoan(
         existingId: String?,
@@ -1338,172 +976,16 @@ class MoneyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun importCustomIcon(uri: Uri): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val resolver = getApplication<Application>().contentResolver
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    suspend fun importCustomIcon(uri: Uri): String? =
+        MediaManager.importCustomIcon(getApplication(), uri)
 
-            val targetSize = 128
-            var sampleSize = 1
-            while (bounds.outWidth / (sampleSize * 2) >= targetSize &&
-                bounds.outHeight / (sampleSize * 2) >= targetSize
-            ) {
-                sampleSize *= 2
-            }
-
-            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = resolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, decodeOptions)
-            } ?: return@runCatching null
-
-            var oriented: Bitmap? = null
-            var cropped: Bitmap? = null
-            var scaled: Bitmap? = null
-            try {
-                oriented = applyExifOrientation(decoded, readExifMatrix(uri))
-                val side = min(oriented.width, oriented.height)
-                if (side <= 0) return@runCatching null
-                val cropX = (oriented.width - side) / 2
-                val cropY = (oriented.height - side) / 2
-                cropped = Bitmap.createBitmap(oriented, cropX, cropY, side, side)
-                scaled = Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true)
-
-                val iconsDir = File(getApplication<Application>().filesDir, "icons").apply { mkdirs() }
-                val filename = "${UUID.randomUUID()}.webp"
-                val outFile = File(iconsDir, filename)
-
-                if (!compressWebPAtomic(scaled, outFile, quality = 85)) return@runCatching null
-                filename
-            } finally {
-                if (scaled != null && scaled !== cropped && scaled !== oriented && scaled !== decoded) scaled.recycle()
-                if (cropped != null && cropped !== oriented && cropped !== decoded) cropped.recycle()
-                if (oriented != null && oriented !== decoded) oriented.recycle()
-                decoded.recycle()
-            }
-        }.getOrNull()
-    }
-
-    suspend fun importReceiptImage(uri: Uri): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val resolver = getApplication<Application>().contentResolver
-            val maxDim = 1600
-
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-            var sampleSize = 1
-            while (max(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= maxDim) {
-                sampleSize *= 2
-            }
-
-            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = resolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, decodeOptions)
-            } ?: return@runCatching null
-
-            var oriented: Bitmap? = null
-            var finalBitmap: Bitmap? = null
-            try {
-                oriented = applyExifOrientation(decoded, readExifMatrix(uri))
-                val longest = max(oriented.width, oriented.height)
-                if (longest <= 0) return@runCatching null
-                finalBitmap = if (longest > maxDim) {
-                    val scale = maxDim.toFloat() / longest.toFloat()
-                    val newW = (oriented.width * scale).toInt().coerceAtLeast(1)
-                    val newH = (oriented.height * scale).toInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(oriented, newW, newH, true)
-                } else {
-                    oriented
-                }
-
-                val receiptsDir = File(getApplication<Application>().filesDir, "receipts").apply { mkdirs() }
-                val filename = "${UUID.randomUUID()}.webp"
-                val outFile = File(receiptsDir, filename)
-
-                if (!compressWebPAtomic(finalBitmap, outFile, quality = 80)) return@runCatching null
-                filename
-            } finally {
-                if (finalBitmap != null && finalBitmap !== oriented && finalBitmap !== decoded) finalBitmap.recycle()
-                if (oriented != null && oriented !== decoded) oriented.recycle()
-                decoded.recycle()
-            }
-        }.getOrNull()
-    }
+    suspend fun importReceiptImage(uri: Uri): String? =
+        MediaManager.importReceiptImage(getApplication(), uri)
 
     fun deleteLocalReceiptFile(filename: String) {
-        val safeName = sanitizeFilename(filename) ?: return
+        if (MediaManager.sanitizeFilename(filename) == null) return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val receiptsDir = File(getApplication<Application>().filesDir, "receipts")
-                val target = File(receiptsDir, safeName)
-                if (target.canonicalPath.startsWith(receiptsDir.canonicalPath + File.separator)) {
-                    target.delete()
-                }
-            }
-        }
-    }
-
-    private fun sanitizeFilename(raw: String?): String? {
-        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (clean.contains('/') || clean.contains('\\') || clean.contains("..")) return null
-        return clean
-    }
-
-    private fun readExifMatrix(uri: Uri): Matrix? = runCatching {
-        val resolver = getApplication<Application>().contentResolver
-        val orientation = resolver.openInputStream(uri)?.use { stream ->
-            ExifInterface(stream).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        } ?: ExifInterface.ORIENTATION_NORMAL
-
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> Matrix().apply { postRotate(90f) }
-            ExifInterface.ORIENTATION_ROTATE_180 -> Matrix().apply { postRotate(180f) }
-            ExifInterface.ORIENTATION_ROTATE_270 -> Matrix().apply { postRotate(270f) }
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> Matrix().apply { postScale(-1f, 1f) }
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> Matrix().apply { postScale(1f, -1f) }
-            ExifInterface.ORIENTATION_TRANSPOSE -> Matrix().apply { postRotate(90f); postScale(-1f, 1f) }
-            ExifInterface.ORIENTATION_TRANSVERSE -> Matrix().apply { postRotate(270f); postScale(-1f, 1f) }
-            else -> null
-        }
-    }.getOrNull()
-
-    private fun applyExifOrientation(source: Bitmap, matrix: Matrix?): Bitmap {
-        if (matrix == null) return source
-        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-    }
-
-    private fun compressWebPAtomic(bitmap: Bitmap, outFile: File, quality: Int): Boolean {
-        val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
-        return try {
-            val ok = FileOutputStream(tmpFile).use { out ->
-                val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, out)
-                } else {
-                    @Suppress("DEPRECATION")
-                    bitmap.compress(Bitmap.CompressFormat.WEBP, quality, out)
-                }
-                out.flush()
-                result
-            }
-            if (!ok || !tmpFile.exists() || tmpFile.length() == 0L) {
-                tmpFile.delete()
-                false
-            } else if (!tmpFile.renameTo(outFile)) {
-                tmpFile.copyTo(outFile, overwrite = true)
-                tmpFile.delete()
-                true
-            } else {
-                true
-            }
-        } catch (e: Exception) {
-            tmpFile.delete()
-            false
+            MediaManager.deleteLocalReceiptFile(getApplication(), filename)
         }
     }
 }

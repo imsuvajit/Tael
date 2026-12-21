@@ -1,7 +1,9 @@
 package com.imsuvajit.tael.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +26,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -243,11 +245,41 @@ fun ChartsTab(
         }
 
         item {
+            val heroShape = RoundedCornerShape(22.dp)
+            val heroBrush = if (moneyColors.isLiquidGlass) {
+                Brush.linearGradient(
+                    listOf(
+                        moneyColors.heroStart.copy(alpha = if (moneyColors.isAmoledBlack) 0.78f else 0.86f),
+                        moneyColors.heroEnd.copy(alpha = if (moneyColors.isAmoledBlack) 0.72f else 0.82f)
+                    )
+                )
+            } else {
+                Brush.linearGradient(listOf(moneyColors.heroStart, moneyColors.heroEnd))
+            }
+            val heroSheen = moneyColors.glassSheen
+            val heroRim = if (moneyColors.isLiquidGlass) liquidGlassBorderBrush() else null
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Brush.linearGradient(listOf(moneyColors.heroStart, moneyColors.heroEnd)))
+                    .clip(heroShape)
+                    .background(heroBrush)
+                    .then(
+                        if (heroRim != null) {
+                            Modifier
+                                .drawBehind {
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(heroSheen, Color.Transparent),
+                                            startY = 0f,
+                                            endY = size.height * 0.42f
+                                        )
+                                    )
+                                }
+                                .border(BorderStroke(1.25.dp, heroRim), heroShape)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(18.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -276,7 +308,10 @@ fun ChartsTab(
                         if (savingsRate != null && !state.privacyMode) {
                             Surface(
                                 color = Color.White.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(16.dp)
+                                shape = RoundedCornerShape(16.dp),
+                                border = if (moneyColors.isLiquidGlass) {
+                                    BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                                } else null
                             ) {
                                 Text(
                                     text = if (savingsRate >= 0) {
@@ -422,7 +457,11 @@ private fun IncomeExpenseBarChartCard(
     val moneyColors = LocalMoneyColors.current
     val incomeColor = moneyColors.income
     val expenseColor = moneyColors.expense
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val trackColor = if (moneyColors.isLiquidGlass && moneyColors.isDarkTheme) {
+        Color.White.copy(alpha = if (moneyColors.isAmoledBlack) 0.08f else 0.11f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
     val maxMinor = remember(buckets) {
         buckets.maxOfOrNull { max(it.incomeMinor, it.expenseMinor) }?.coerceAtLeast(1L) ?: 1L
     }
@@ -435,7 +474,7 @@ private fun IncomeExpenseBarChartCard(
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    TaelSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -467,6 +506,7 @@ private fun IncomeExpenseBarChartCard(
                     Surface(
                         color = moneyColors.pillContainer,
                         shape = RoundedCornerShape(14.dp),
+                        border = if (moneyColors.isLiquidGlass) taelPillBorder() else null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -595,9 +635,15 @@ private fun CategoryBreakdownCard(
     expandedCategoryId: String?,
     onToggleCategory: (String) -> Unit
 ) {
+    val moneyColors = LocalMoneyColors.current
+    val progressTrackColor = if (moneyColors.isLiquidGlass && moneyColors.isDarkTheme) {
+        Color.White.copy(alpha = if (moneyColors.isAmoledBlack) 0.09f else 0.12f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
     val nonZeroSlices = remember(slices) { slices.filter { it.amountMinor > 0L } }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    TaelSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -740,7 +786,7 @@ private fun CategoryBreakdownCard(
                             LinearProgressIndicator(
                                 progress = { (slice.amountMinor.toFloat() / totalMinor.toFloat()).coerceIn(0f, 1f) },
                                 color = slice.color,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                trackColor = progressTrackColor,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(6.dp)
@@ -798,7 +844,13 @@ private fun TagBreakdownCard(
     privacyMode: Boolean,
     isExpense: Boolean
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    val moneyColors = LocalMoneyColors.current
+    val progressTrackColor = if (moneyColors.isLiquidGlass && moneyColors.isDarkTheme) {
+        Color.White.copy(alpha = if (moneyColors.isAmoledBlack) 0.09f else 0.12f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    TaelSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -845,7 +897,7 @@ private fun TagBreakdownCard(
                         LinearProgressIndicator(
                             progress = { (tag.amountMinor.toFloat() / maxTagMinor.toFloat()).coerceIn(0f, 1f) },
                             color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            trackColor = progressTrackColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)

@@ -2,7 +2,6 @@ package com.imsuvajit.tael.sync
 
 import android.content.Context
 import androidx.room.withTransaction
-import com.imsuvajit.tael.data.BackupImporter
 import com.imsuvajit.tael.data.BudgetEntity
 import com.imsuvajit.tael.data.CategoryEntity
 import com.imsuvajit.tael.data.IconTypes
@@ -16,43 +15,26 @@ import com.imsuvajit.tael.data.TagEntity
 import com.imsuvajit.tael.data.TransactionEntity
 import com.imsuvajit.tael.data.TransactionTagCrossRef
 import com.imsuvajit.tael.data.TransactionTypes
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import okhttp3.Credentials
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.URLEncoder
 import java.security.MessageDigest
-import java.time.ZoneOffset
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
 
-private val cloudOpMutex = Mutex()
-private val AMZ_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'", Locale.US)
-private val AMZ_STAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US)
-private val BACKUP_STAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
+internal val cloudOpMutex = Mutex()
 private const val MAX_REMOTE_PAYLOAD_BYTES = 50L * 1024L * 1024L // 50 MB safety cap
 
 private fun sha256Hex(data: ByteArray): String =
@@ -85,7 +67,8 @@ private fun readStreamBounded(input: InputStream, maxBytes: Long, label: String)
     return out.toByteArray()
 }
 
-private fun readResponseBytesBounded(resp: Response, label: String): ByteArray {
+
+internal fun readResponseBytesBounded(resp: Response, label: String): ByteArray {
     val body = resp.body ?: return ByteArray(0)
     val contentLength = body.contentLength()
     if (contentLength > MAX_REMOTE_PAYLOAD_BYTES) {
@@ -94,311 +77,19 @@ private fun readResponseBytesBounded(resp: Response, label: String): ByteArray {
     return body.byteStream().use { readStreamBounded(it, MAX_REMOTE_PAYLOAD_BYTES, label) }
 }
 
-private fun gunzipIfNeeded(bytes: ByteArray): ByteArray {
+
+internal fun gunzipIfNeeded(bytes: ByteArray): ByteArray {
     if (!isGzipped(bytes)) return bytes
     return GZIPInputStream(ByteArrayInputStream(bytes)).use {
         readStreamBounded(it, MAX_REMOTE_PAYLOAD_BYTES, "Decompressed remote payload")
     }
 }
 
-private fun sanitizeFlatFilename(raw: String?): String? {
+
+internal fun sanitizeFlatFilename(raw: String?): String? {
     val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (clean.contains('/') || clean.contains('\\') || clean.contains("..")) return null
     return clean
-}
-
-interface RemoteStorageClient {
-    suspend fun getBytes(relativePath: String): ByteArray?
-    suspend fun putBytes(relativePath: String, bytes: ByteArray, contentType: String)
-    suspend fun delete(relativePath: String)
-    suspend fun exists(relativePath: String): Boolean
-    suspend fun testConnection(): Result<String>
-}
-
-data class CloudBackupEntry(
-    val filename: String,
-    val createdAt: Long,
-    val txCount: Int
-)
-
-class S3StorageClient(
-    endpoint: String,
-    bucket: String,
-    region: String,
-    accessKey: String,
-    secretKey: String,
-    prefix: String,
-    private val http: OkHttpClient
-) : RemoteStorageClient {
-
-    private val cleanEndpoint = endpoint.trim().trimEnd('/')
-    private val cleanBucket = bucket.trim().trim('/')
-    private val cleanRegion = region.trim().ifEmpty { "auto" }
-    private val cleanAccessKey = accessKey.trim()
-    private val cleanSecretKey = secretKey.trim()
-    private val cleanPrefix = prefix.trim().trim('/')
-
-    private fun buildHttpUrl(relativePath: String): HttpUrl {
-        val baseParsed = cleanEndpoint.toHttpUrlOrNull()
-            ?: throw IllegalArgumentException("Invalid S3/R2 endpoint URL: $cleanEndpoint")
-        if (cleanBucket.isEmpty()) {
-            throw IllegalArgumentException("S3/R2 bucket name is required.")
-        }
-        val builder = baseParsed.newBuilder().query(null).fragment(null)
-        builder.addPathSegment(cleanBucket)
-        if (cleanPrefix.isNotEmpty()) {
-            cleanPrefix.split('/').filter { it.isNotEmpty() }.forEach { builder.addPathSegment(it) }
-        }
-        relativePath.trim('/').split('/').filter { it.isNotEmpty() }.forEach { builder.addPathSegment(it) }
-        return builder.build()
-    }
-
-    private fun executeSigned(
-        method: String,
-        relativePath: String,
-        bodyBytes: ByteArray? = null,
-        contentType: String? = null
-    ): Response {
-        val parsed = buildHttpUrl(relativePath)
-
-        val payload = bodyBytes ?: ByteArray(0)
-        val payloadHash = sha256Hex(payload)
-        val now = ZonedDateTime.now(ZoneOffset.UTC)
-        val amzDate = now.format(AMZ_DATE_FMT)
-        val dateStamp = now.format(AMZ_STAMP_FMT)
-        val hostHeader = if ((parsed.scheme == "https" && parsed.port == 443) ||
-            (parsed.scheme == "http" && parsed.port == 80)
-        ) {
-            parsed.host
-        } else {
-            "${parsed.host}:${parsed.port}"
-        }
-
-        val canonicalUri = parsed.pathSegments.joinToString("/", prefix = "/") { segment ->
-            URLEncoder.encode(segment, "UTF-8")
-                .replace("+", "%20")
-                .replace("*", "%2A")
-                .replace("%7E", "~")
-        }
-        val canonicalHeaders = "host:$hostHeader\nx-amz-content-sha256:$payloadHash\nx-amz-date:$amzDate\n"
-        val signedHeaders = "host;x-amz-content-sha256;x-amz-date"
-        val canonicalRequest = "$method\n$canonicalUri\n\n$canonicalHeaders\n$signedHeaders\n$payloadHash"
-
-        val scope = "$dateStamp/$cleanRegion/s3/aws4_request"
-        val stringToSign = "AWS4-HMAC-SHA256\n$amzDate\n$scope\n${sha256Hex(canonicalRequest.toByteArray(Charsets.UTF_8))}"
-
-        val kDate = hmacSha256("AWS4$cleanSecretKey".toByteArray(Charsets.UTF_8), dateStamp)
-        val kRegion = hmacSha256(kDate, cleanRegion)
-        val kService = hmacSha256(kRegion, "s3")
-        val kSigning = hmacSha256(kService, "aws4_request")
-        val signature = hmacSha256(kSigning, stringToSign).toHex()
-
-        val authHeader = "AWS4-HMAC-SHA256 Credential=$cleanAccessKey/$scope, SignedHeaders=$signedHeaders, Signature=$signature"
-
-        val reqBuilder = Request.Builder()
-            .url(parsed)
-            .header("Host", hostHeader)
-            .header("x-amz-date", amzDate)
-            .header("x-amz-content-sha256", payloadHash)
-            .header("Authorization", authHeader)
-
-        when (method) {
-            "GET" -> reqBuilder.get()
-            "HEAD" -> reqBuilder.head()
-            "DELETE" -> reqBuilder.delete()
-            "PUT" -> reqBuilder.put(payload.toRequestBody((contentType ?: "application/octet-stream").toMediaType()))
-            else -> throw IllegalArgumentException("Unsupported method: $method")
-        }
-
-        return http.newCall(reqBuilder.build()).execute()
-    }
-
-    override suspend fun getBytes(relativePath: String): ByteArray? = withContext(Dispatchers.IO) {
-        executeSigned("GET", relativePath).use { resp ->
-            when {
-                resp.code == 404 -> null
-                resp.isSuccessful -> readResponseBytesBounded(resp, "S3 GET $relativePath")
-                else -> throw IllegalStateException("S3 GET $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun putBytes(relativePath: String, bytes: ByteArray, contentType: String) = withContext(Dispatchers.IO) {
-        executeSigned("PUT", relativePath, bytes, contentType).use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("S3 PUT $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun delete(relativePath: String) = withContext(Dispatchers.IO) {
-        executeSigned("DELETE", relativePath).use { resp ->
-            if (!resp.isSuccessful && resp.code != 404) {
-                throw IllegalStateException("S3 DELETE $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun exists(relativePath: String): Boolean = withContext(Dispatchers.IO) {
-        executeSigned("HEAD", relativePath).use { resp ->
-            when {
-                resp.isSuccessful -> true
-                resp.code == 404 -> false
-                else -> throw IllegalStateException("S3 HEAD $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val msg = executeSigned("HEAD", "ledger_snapshot.json").use { resp ->
-                when {
-                    resp.isSuccessful -> "Connected! Existing ledger found in bucket."
-                    resp.code == 404 -> "Connected! Bucket is reachable (no ledger uploaded yet)."
-                    else -> throw IllegalStateException("HTTP ${resp.code}: check endpoint, bucket, region, and keys.")
-                }
-            }
-            Result.success(msg)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    private fun hmacSha256(key: ByteArray, data: String): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key, "HmacSHA256"))
-        return mac.doFinal(data.toByteArray(Charsets.UTF_8))
-    }
-}
-
-class WebDavStorageClient(
-    baseUrl: String,
-    username: String,
-    password: String,
-    private val http: OkHttpClient
-) : RemoteStorageClient {
-
-    private val cleanBaseUrl = baseUrl.trim().trimEnd('/')
-    private val authHeader = Credentials.basic(username.trim(), password, Charsets.UTF_8)
-    private val ensuredDirs: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-    private fun buildHttpUrl(relativePath: String, trailingSlash: Boolean = false): HttpUrl {
-        val baseParsed = cleanBaseUrl.toHttpUrlOrNull()
-            ?: throw IllegalArgumentException("Invalid WebDAV URL: $cleanBaseUrl")
-        val builder = baseParsed.newBuilder().query(null).fragment(null)
-        relativePath.trim('/').split('/').filter { it.isNotEmpty() }.forEach { builder.addPathSegment(it) }
-        if (trailingSlash) {
-            builder.addPathSegment("")
-        }
-        return builder.build()
-    }
-
-    private fun ensureParentDir(relativePath: String) {
-        val segments = relativePath.trim('/').split('/').filter { it.isNotEmpty() }
-        if (segments.size <= 1) return
-
-        val cumulative = StringBuilder()
-        for (i in 0 until segments.size - 1) {
-            if (i > 0) cumulative.append('/')
-            cumulative.append(segments[i])
-            val dir = cumulative.toString()
-            if (dir in ensuredDirs) continue
-            val req = Request.Builder()
-                .url(buildHttpUrl(dir, trailingSlash = true))
-                .header("Authorization", authHeader)
-                .method("MKCOL", null)
-                .build()
-            val succeeded = runCatching {
-                http.newCall(req).execute().use { resp ->
-                    resp.isSuccessful || resp.code == 405
-                }
-            }.getOrDefault(false)
-            if (succeeded) {
-                ensuredDirs.add(dir)
-            }
-        }
-    }
-
-    override suspend fun getBytes(relativePath: String): ByteArray? = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(buildHttpUrl(relativePath))
-            .header("Authorization", authHeader)
-            .get()
-            .build()
-        http.newCall(req).execute().use { resp ->
-            when {
-                resp.code == 404 -> null
-                resp.isSuccessful -> readResponseBytesBounded(resp, "WebDAV GET $relativePath")
-                else -> throw IllegalStateException("WebDAV GET $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun putBytes(relativePath: String, bytes: ByteArray, contentType: String) = withContext(Dispatchers.IO) {
-        ensureParentDir(relativePath)
-        val req = Request.Builder()
-            .url(buildHttpUrl(relativePath))
-            .header("Authorization", authHeader)
-            .put(bytes.toRequestBody(contentType.toMediaType()))
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("WebDAV PUT $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun delete(relativePath: String) = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(buildHttpUrl(relativePath))
-            .header("Authorization", authHeader)
-            .delete()
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 404) {
-                throw IllegalStateException("WebDAV DELETE $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun exists(relativePath: String): Boolean = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(buildHttpUrl(relativePath))
-            .header("Authorization", authHeader)
-            .head()
-            .build()
-        http.newCall(req).execute().use { resp ->
-            when {
-                resp.isSuccessful -> true
-                resp.code == 404 -> false
-                else -> throw IllegalStateException("WebDAV HEAD $relativePath failed (HTTP ${resp.code})")
-            }
-        }
-    }
-
-    override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder()
-                .url(buildHttpUrl("ledger_snapshot.json"))
-                .header("Authorization", authHeader)
-                .head()
-                .build()
-            val msg = http.newCall(req).execute().use { resp ->
-                when {
-                    resp.isSuccessful -> "Connected! Existing WebDAV ledger found."
-                    resp.code == 404 -> "Connected! WebDAV folder is reachable."
-                    else -> throw IllegalStateException("HTTP ${resp.code}: check WebDAV URL and credentials.")
-                }
-            }
-            Result.success(msg)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
 }
 
 object SyncManager {
@@ -1231,217 +922,5 @@ object SyncManager {
         }
 
         return LedgerSnapshot(categories, transactions, tags, refs, budgets, rules, loans, loanPayments)
-    }
-}
-
-object CloudBackupManager {
-    private const val MAX_BACKUPS = 5
-    private const val INDEX_PATH = "backups/index.json"
-
-    private fun isSafeBackupPath(path: String): Boolean {
-        if (!path.startsWith("backups/")) return false
-        val leaf = path.removePrefix("backups/")
-        return sanitizeFlatFilename(leaf) != null
-    }
-
-    suspend fun createCloudBackup(context: Context): Result<String> = cloudOpMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val store = SyncConfigStore(context)
-            val config = store.loadConfig()
-            config.credentialReadError?.let { readErr ->
-                store.saveBackupStatus(summary = "Cloud backup failed", error = readErr)
-                return@withContext Result.failure(IllegalStateException(readErr))
-            }
-
-            val client = SyncManager.buildClient(config)
-            if (client == null) {
-                val msg = "Configure S3/R2 or WebDAV first."
-                store.saveBackupStatus(summary = "Cloud backup failed", error = msg)
-                return@withContext Result.failure(IllegalStateException(msg))
-            }
-
-            val passphrase = config.encryptionPassphrase
-            val encryptEnabled = passphrase.isNotBlank()
-            val targetId = SyncManager.buildTargetId(config)
-            val requireEncrypted = encryptEnabled && store.isRemoteEncryptionRequired(targetId)
-
-            try {
-                val rawIndexBytes = client.getBytes(INDEX_PATH)
-                val kdfSalt = CloudCrypto.extractKdfSalt(rawIndexBytes) ?: store.getOrCreateVaultSalt()
-                val existing = parseIndexBytes(rawIndexBytes, passphrase, requireEncrypted = requireEncrypted)
-
-                val now = System.currentTimeMillis()
-                val stamp = ZonedDateTime.now(ZoneOffset.UTC).format(BACKUP_STAMP_FMT)
-                var path = "backups/backup_$stamp.json"
-                if (existing.any { it.filename == path }) {
-                    path = "backups/backup_${stamp}_${now % 1000L}.json"
-                }
-
-                val plainJsonBytes = BackupImporter.exportJson(context).toByteArray(Charsets.UTF_8)
-                val txCount = MoneyDatabase.getInstance(context).moneyDao().countActiveTransactions()
-
-                val uploadBytes = if (encryptEnabled) {
-                    CloudCrypto.encrypt(plainJsonBytes, passphrase, kdfSalt)
-                } else {
-                    plainJsonBytes
-                }
-                val contentType = if (encryptEnabled) "application/octet-stream" else "application/json"
-                client.putBytes(path, uploadBytes, contentType)
-
-                val updated = (listOf(CloudBackupEntry(path, now, txCount)) + existing)
-                    .distinctBy { it.filename }
-                    .sortedByDescending { it.createdAt }
-
-                val kept = updated.take(MAX_BACKUPS)
-                val pruned = updated.drop(MAX_BACKUPS)
-
-                saveIndex(client, kept, passphrase, kdfSalt)
-
-                if (encryptEnabled) {
-                    store.markRemoteEncryptionRequired(targetId, true)
-                }
-
-                var deletedCount = 0
-                pruned.forEach { old ->
-                    if (isSafeBackupPath(old.filename) && runCatching { client.delete(old.filename) }.isSuccess) {
-                        deletedCount++
-                    }
-                }
-
-                val lockTag = if (encryptEnabled) " 🔒" else ""
-                val summary = if (deletedCount > 0) {
-                    "Backup saved (${kept.size}/$MAX_BACKUPS kept, $deletedCount old pruned)$lockTag"
-                } else {
-                    "Backup saved (${kept.size}/$MAX_BACKUPS stored)$lockTag"
-                }
-                store.saveBackupStatus(summary = summary, error = null)
-                Result.success(summary)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Exception) {
-                store.saveBackupStatus(summary = "Cloud backup failed", error = err.message ?: "Unknown error")
-                Result.failure(err)
-            }
-        }
-    }
-
-    suspend fun listCloudBackups(context: Context): Result<List<CloudBackupEntry>> = withContext(Dispatchers.IO) {
-        val store = SyncConfigStore(context)
-        val config = store.loadConfig()
-        config.credentialReadError?.let { readErr ->
-            return@withContext Result.failure(IllegalStateException(readErr))
-        }
-
-        val client = SyncManager.buildClient(config)
-            ?: return@withContext Result.failure(IllegalStateException("Configure S3/R2 or WebDAV first."))
-
-        val targetId = SyncManager.buildTargetId(config)
-        val requireEncrypted = config.encryptionPassphrase.isNotBlank() && store.isRemoteEncryptionRequired(targetId)
-
-        try {
-            val rawIndexBytes = client.getBytes(INDEX_PATH)
-            Result.success(parseIndexBytes(rawIndexBytes, config.encryptionPassphrase, requireEncrypted = requireEncrypted))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun restoreCloudBackup(context: Context, entry: CloudBackupEntry): Result<String> = cloudOpMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val store = SyncConfigStore(context)
-            val config = store.loadConfig()
-            config.credentialReadError?.let { readErr ->
-                return@withContext Result.failure(IllegalStateException(readErr))
-            }
-
-            val client = SyncManager.buildClient(config)
-                ?: return@withContext Result.failure(IllegalStateException("Configure S3/R2 or WebDAV first."))
-
-            val targetId = SyncManager.buildTargetId(config)
-            val requireEncrypted = config.encryptionPassphrase.isNotBlank() && store.isRemoteEncryptionRequired(targetId)
-
-            try {
-                if (!isSafeBackupPath(entry.filename)) {
-                    throw IllegalStateException("Invalid cloud backup path.")
-                }
-                val bytes = client.getBytes(entry.filename)
-                    ?: throw IllegalStateException("Backup file was not found in cloud storage.")
-                val plainBytes = gunzipIfNeeded(
-                    CloudCrypto.decryptIfNeeded(
-                        bytes,
-                        config.encryptionPassphrase,
-                        requireEncrypted = requireEncrypted
-                    )
-                )
-                val msg = BackupImporter.importJson(
-                    context = context,
-                    jsonText = String(plainBytes, Charsets.UTF_8),
-                    replaceExisting = true
-                ).getOrThrow()
-                Result.success(msg)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
-    }
-
-    private fun parseIndexBytes(
-        rawBytes: ByteArray?,
-        passphrase: String,
-        requireEncrypted: Boolean = false
-    ): List<CloudBackupEntry> {
-        if (rawBytes == null) return emptyList()
-        val plainBytes = gunzipIfNeeded(
-            CloudCrypto.decryptIfNeeded(rawBytes, passphrase, requireEncrypted = requireEncrypted)
-        )
-        val root = JSONObject(String(plainBytes, Charsets.UTF_8))
-        val arr = root.optJSONArray("backups") ?: JSONArray()
-        val out = mutableListOf<CloudBackupEntry>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val filename = o.optString("filename", "").trim()
-            if (!isSafeBackupPath(filename)) continue
-            out.add(
-                CloudBackupEntry(
-                    filename = filename,
-                    createdAt = o.optLong("createdAt", 0L),
-                    txCount = o.optInt("txCount", 0)
-                )
-            )
-        }
-        return out.sortedByDescending { it.createdAt }
-    }
-
-    private suspend fun saveIndex(
-        client: RemoteStorageClient,
-        entries: List<CloudBackupEntry>,
-        passphrase: String,
-        kdfSalt: ByteArray
-    ) {
-        val arr = JSONArray()
-        entries.forEach { e ->
-            arr.put(JSONObject().apply {
-                put("filename", e.filename)
-                put("createdAt", e.createdAt)
-                put("txCount", e.txCount)
-            })
-        }
-        val root = JSONObject().apply {
-            put("maxBackups", MAX_BACKUPS)
-            put("backups", arr)
-        }
-        val plainBytes = root.toString().toByteArray(Charsets.UTF_8)
-        val encryptEnabled = passphrase.isNotBlank()
-        val payload = if (encryptEnabled) {
-            CloudCrypto.encrypt(plainBytes, passphrase, kdfSalt)
-        } else {
-            plainBytes
-        }
-        val contentType = if (encryptEnabled) "application/octet-stream" else "application/json"
-        client.putBytes(INDEX_PATH, payload, contentType)
     }
 }

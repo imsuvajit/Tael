@@ -1,17 +1,23 @@
 package com.imsuvajit.tael.ui
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import android.util.LruCache
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -20,7 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardColors
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -37,10 +47,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -48,7 +63,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import java.util.Locale
 
@@ -71,7 +88,8 @@ enum class AppDarkMode(val label: String) {
 data class ThemeSettings(
     val preset: AppThemePreset = AppThemePreset.EMERALD,
     val darkMode: AppDarkMode = AppDarkMode.SYSTEM,
-    val amoledBlack: Boolean = false
+    val amoledBlack: Boolean = false,
+    val liquidGlass: Boolean = false
 )
 
 @Immutable
@@ -84,7 +102,20 @@ data class MoneySemanticColors(
     val cardBorder: Color,
     val heroStart: Color,
     val heroEnd: Color,
-    val heroOnContent: Color
+    val heroOnContent: Color,
+    val isLiquidGlass: Boolean = false,
+    val isDarkTheme: Boolean = true,
+    val isAmoledBlack: Boolean = false,
+    val supportsGlassBlur: Boolean = false,
+    val glassSurface: Color = Color(0x701E2634),
+    val glassSurfaceElevated: Color = Color(0x9E1E2634),
+    val glassDialogSurface: Color = Color(0xBA141822),
+    val glassHighlight: Color = Color(0x8AFFFFFF),
+    val glassBorder: Color = Color(0x26FFFFFF),
+    val glassSheen: Color = Color(0x2EFFFFFF),
+    val glassOrbPrimary: Color = Color(0x7010B981),
+    val glassOrbSecondary: Color = Color(0x5938BDF8),
+    val glassOrbTertiary: Color = Color(0x455EEAD4)
 )
 
 val LocalMoneyColors = staticCompositionLocalOf {
@@ -186,8 +217,16 @@ fun TaelTheme(
         AppDarkMode.DARK -> true
         AppDarkMode.LIGHT -> false
     }
+    val isAmoled = useDark && settings.amoledBlack
+    val isGlass = settings.liquidGlass
     val context = LocalContext.current
     val view = LocalView.current
+
+    val isLowRamDevice = remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.isLowRamDevice == true
+    }
+    val supportsGlassBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isLowRamDevice
 
     if (!view.isInEditMode) {
         SideEffect {
@@ -206,7 +245,7 @@ fun TaelTheme(
         else -> buildLightPresetScheme(settings.preset)
     }
 
-    val colorScheme = if (useDark && settings.amoledBlack) {
+    val amoledAdjustedScheme = if (isAmoled) {
         baseScheme.copy(
             background = Color(0xFF000000),
             surface = Color(0xFF000000),
@@ -219,6 +258,75 @@ fun TaelTheme(
         )
     } else {
         baseScheme
+    }
+
+    // Vivid, iOS-inspired Liquid Glass calibration:
+    // - Light: bright milky translucent glass over soft luminous aurora
+    // - Dark: smoked translucent glass with bright specular catch-lights
+    // - Pure Black AMOLED Obsidian Glass: 100% #000000 OLED backdrop with neutral smoked glass
+    //   cards, internal top-edge sheen, micro-refraction inside cards, and crisp specular rims
+    val glassSurface = when {
+        !useDark -> Color.White.copy(alpha = 0.50f)
+        isAmoled -> Color.White.copy(alpha = 0.06f)
+        else -> amoledAdjustedScheme.surfaceContainerHighest.copy(alpha = 0.44f)
+    }
+    val glassSurfaceElevated = when {
+        !useDark -> Color.White.copy(alpha = 0.68f)
+        isAmoled -> Color(0xFF070709).copy(alpha = 0.90f)
+        else -> amoledAdjustedScheme.surfaceContainerHigh.copy(alpha = 0.62f)
+    }
+    val glassDialogSurface = when {
+        !useDark -> Color.White.copy(alpha = 0.85f)
+        isAmoled -> Color(0xFF0A0A0D).copy(alpha = 0.84f)
+        else -> amoledAdjustedScheme.surfaceContainerHigh.copy(alpha = 0.80f)
+    }
+    val glassHighlight = when {
+        !useDark -> Color.White.copy(alpha = 0.98f)
+        isAmoled -> Color.White.copy(alpha = 0.50f)
+        else -> Color.White.copy(alpha = 0.54f)
+    }
+    val glassBorder = when {
+        !useDark -> Color(0xFF64748B).copy(alpha = 0.24f)
+        isAmoled -> Color.White.copy(alpha = 0.11f)
+        else -> Color.White.copy(alpha = 0.15f)
+    }
+    val glassSheen = when {
+        !useDark -> Color.White.copy(alpha = 0.54f)
+        isAmoled -> Color.White.copy(alpha = 0.12f)
+        else -> Color.White.copy(alpha = 0.18f)
+    }
+
+    val (orb1Base, orb2Base, orb3Base) = when (settings.preset) {
+        AppThemePreset.EMERALD -> Triple(Color(0xFF10B981), Color(0xFF0EA5E9), Color(0xFF2DD4BF))
+        AppThemePreset.OCEAN -> Triple(Color(0xFF0EA5E9), Color(0xFF6366F1), Color(0xFF38BDF8))
+        AppThemePreset.INDIGO -> Triple(Color(0xFF6366F1), Color(0xFFA855F7), Color(0xFF38BDF8))
+        AppThemePreset.AMBER -> Triple(Color(0xFFF59E0B), Color(0xFFFB7185), Color(0xFFFB923C))
+        AppThemePreset.MONOCHROME -> Triple(Color(0xFF64748B), Color(0xFF94A3B8), Color(0xFF475569))
+        AppThemePreset.DYNAMIC -> Triple(
+            amoledAdjustedScheme.primary,
+            amoledAdjustedScheme.tertiary,
+            amoledAdjustedScheme.secondary
+        )
+    }
+
+    val (orbAlpha1, orbAlpha2, orbAlpha3) = when {
+        !useDark -> Triple(0.38f, 0.30f, 0.24f)
+        isAmoled -> Triple(0.34f, 0.25f, 0.20f) // Obsidian Glass: keeps true #000000 OLED base with glowing refraction pools
+        else -> Triple(0.46f, 0.36f, 0.28f)
+    }
+
+    // Standard Material 3 Cards use surfaceContainerHighest, ModalBottomSheets use surfaceContainerLow,
+    // and AlertDialogs use surfaceContainerHigh. Mapping these tokens lets every Material 3 container
+    // inherit frosted translucency automatically while keeping text crisp.
+    val colorScheme = if (isGlass) {
+        amoledAdjustedScheme.copy(
+            surfaceContainerHighest = glassSurface,
+            surfaceContainerLow = glassSurfaceElevated,
+            surfaceContainer = glassSurfaceElevated,
+            surfaceContainerHigh = glassDialogSurface
+        )
+    } else {
+        amoledAdjustedScheme
     }
 
     val (heroStart, heroEnd, heroOnContent) = when (settings.preset) {
@@ -241,21 +349,389 @@ fun TaelTheme(
         income = if (useDark) Color(0xFF34D399) else Color(0xFF059669),
         expense = if (useDark) Color(0xFFF87171) else Color(0xFFDC2626),
         warning = if (useDark) Color(0xFFFBBF24) else Color(0xFFD97706),
-        pillContainer = if (useDark) {
-            if (settings.amoledBlack) Color(0xFF1D222B) else Color(0xFF262D3A)
-        } else {
-            Color(0xFFE9EEF5)
+        pillContainer = when {
+            isGlass && !useDark -> Color.White.copy(alpha = 0.54f)
+            isGlass && isAmoled -> Color.White.copy(alpha = 0.07f)
+            isGlass -> Color.White.copy(alpha = 0.13f)
+            useDark && isAmoled -> Color(0xFF1D222B)
+            useDark -> Color(0xFF262D3A)
+            else -> Color(0xFFE9EEF5)
         },
-        pillBorder = if (useDark) Color(0xFF3B4456) else Color(0xFFCBD5E1),
-        cardBorder = if (useDark) Color(0xFF232A36) else Color(0xFFE2E8F0),
+        pillBorder = when {
+            isGlass && !useDark -> Color.White.copy(alpha = 0.92f)
+            isGlass && isAmoled -> Color.White.copy(alpha = 0.24f)
+            isGlass -> Color.White.copy(alpha = 0.34f)
+            useDark -> Color(0xFF3B4456)
+            else -> Color(0xFFCBD5E1)
+        },
+        cardBorder = when {
+            isGlass && useDark -> glassHighlight.copy(alpha = 0.36f)
+            isGlass -> glassHighlight
+            useDark -> Color(0xFF232A36)
+            else -> Color(0xFFE2E8F0)
+        },
         heroStart = heroStart,
         heroEnd = heroEnd,
-        heroOnContent = heroOnContent
+        heroOnContent = heroOnContent,
+        isLiquidGlass = isGlass,
+        isDarkTheme = useDark,
+        isAmoledBlack = isAmoled,
+        supportsGlassBlur = supportsGlassBlur,
+        glassSurface = glassSurface,
+        glassSurfaceElevated = glassSurfaceElevated,
+        glassDialogSurface = glassDialogSurface,
+        glassHighlight = glassHighlight,
+        glassBorder = glassBorder,
+        glassSheen = glassSheen,
+        glassOrbPrimary = orb1Base.copy(alpha = orbAlpha1),
+        glassOrbSecondary = orb2Base.copy(alpha = orbAlpha2),
+        glassOrbTertiary = orb3Base.copy(alpha = orbAlpha3)
     )
 
     CompositionLocalProvider(LocalMoneyColors provides semanticColors) {
         MaterialTheme(colorScheme = colorScheme, content = content)
     }
+}
+
+/**
+ * Ambient aurora backdrop that sits behind the app shell when Liquid Glass is enabled.
+ * Zero extra drawing cost when Liquid Glass is off; automatically skips GPU blur on
+ * Android 8–11 and low-RAM devices while keeping smooth radial-gradient depth.
+ */
+@Composable
+fun LiquidGlassBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val moneyColors = LocalMoneyColors.current
+    val baseBg = MaterialTheme.colorScheme.background
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(baseBg)
+    ) {
+        if (moneyColors.isLiquidGlass && !moneyColors.isAmoledBlack) {
+            val orbModifier = if (moneyColors.supportsGlassBlur) {
+                Modifier
+                    .fillMaxSize()
+                    .blur(24.dp)
+            } else {
+                Modifier.fillMaxSize()
+            }
+
+            Canvas(modifier = orbModifier) {
+                val w = size.width
+                val h = size.height
+                val minDim = minOf(w, h)
+
+                // Top-left primary aurora orb
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(moneyColors.glassOrbPrimary, Color.Transparent),
+                        center = Offset(w * 0.16f, h * 0.12f),
+                        radius = minDim * 0.92f
+                    ),
+                    radius = minDim * 0.92f,
+                    center = Offset(w * 0.16f, h * 0.12f)
+                )
+
+                // Mid-right secondary aurora orb
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(moneyColors.glassOrbSecondary, Color.Transparent),
+                        center = Offset(w * 0.88f, h * 0.44f),
+                        radius = minDim * 0.86f
+                    ),
+                    radius = minDim * 0.86f,
+                    center = Offset(w * 0.88f, h * 0.44f)
+                )
+
+                // Bottom-left tertiary aurora orb (shines behind bottom navigation bar)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(moneyColors.glassOrbTertiary, Color.Transparent),
+                        center = Offset(w * 0.24f, h * 0.88f),
+                        radius = minDim * 0.84f
+                    ),
+                    radius = minDim * 0.84f,
+                    center = Offset(w * 0.24f, h * 0.88f)
+                )
+            }
+        }
+
+        content()
+    }
+}
+
+/**
+ * Diagonal iOS-style specular rim brush: bright top-left highlight tapering to a subtle
+ * chromatic glass tint and a soft bottom-right refraction bounce.
+ */
+@Composable
+fun liquidGlassBorderBrush(): Brush {
+    val moneyColors = LocalMoneyColors.current
+    val chromaticTint = moneyColors.glassOrbPrimary.copy(
+        alpha = if (moneyColors.isDarkTheme) 0.26f else 0.18f
+    )
+    return Brush.linearGradient(
+        colors = listOf(
+            moneyColors.glassHighlight,
+            moneyColors.glassBorder,
+            chromaticTint,
+            moneyColors.glassHighlight.copy(alpha = moneyColors.glassHighlight.alpha * 0.62f)
+        )
+    )
+}
+
+@Composable
+fun taelPillBorder(): BorderStroke {
+    val moneyColors = LocalMoneyColors.current
+    return if (moneyColors.isLiquidGlass) {
+        BorderStroke(1.dp, liquidGlassBorderBrush())
+    } else {
+        BorderStroke(1.dp, moneyColors.pillBorder)
+    }
+}
+
+/**
+ * Applies frosted Liquid Glass fill, subtle top-edge sheen, and diagonal specular rim when
+ * Liquid Glass is enabled. Falls back cleanly to a standard surface container when off.
+ */
+@Composable
+fun Modifier.liquidGlassSurface(
+    shape: Shape = RoundedCornerShape(22.dp),
+    elevated: Boolean = false,
+    borderWidth: Dp = 1.25.dp
+): Modifier {
+    val moneyColors = LocalMoneyColors.current
+    if (!moneyColors.isLiquidGlass) {
+        val fallbackBg = if (elevated) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        }
+        return this
+            .clip(shape)
+            .background(fallbackBg)
+            .border(BorderStroke(1.dp, moneyColors.cardBorder), shape)
+    }
+
+    val fillColor = if (elevated) moneyColors.glassSurfaceElevated else moneyColors.glassSurface
+    val sheenColor = moneyColors.glassSheen
+    val borderBrush = liquidGlassBorderBrush()
+
+    return this
+        .clip(shape)
+        .background(fillColor)
+        .drawBehind {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(sheenColor, Color.Transparent),
+                    startY = 0f,
+                    endY = size.height * 0.42f
+                )
+            )
+        }
+        .border(BorderStroke(borderWidth, borderBrush), shape)
+}
+
+@Composable
+fun taelCardColors(elevated: Boolean = false): CardColors {
+    val moneyColors = LocalMoneyColors.current
+    return if (moneyColors.isLiquidGlass) {
+        CardDefaults.cardColors(
+            containerColor = if (elevated) moneyColors.glassSurfaceElevated else moneyColors.glassSurface
+        )
+    } else {
+        CardDefaults.cardColors()
+    }
+}
+
+@Composable
+fun taelCardBorder(): BorderStroke? {
+    val moneyColors = LocalMoneyColors.current
+    return if (moneyColors.isLiquidGlass) {
+        BorderStroke(1.25.dp, liquidGlassBorderBrush())
+    } else {
+        null
+    }
+}
+
+@Composable
+fun TaelSurfaceCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(20.dp),
+    elevated: Boolean = false,
+    border: BorderStroke? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val moneyColors = LocalMoneyColors.current
+    if (!moneyColors.isLiquidGlass) {
+        Card(
+            modifier = modifier,
+            shape = shape,
+            colors = CardDefaults.cardColors(),
+            border = border,
+            content = content
+        )
+        return
+    }
+
+    val fillColor = if (elevated) moneyColors.glassSurfaceElevated else moneyColors.glassSurface
+    val sheenColor = moneyColors.glassSheen
+    val orbPrimary = moneyColors.glassOrbPrimary
+    val cornerGlowFactor = if (moneyColors.isAmoledBlack) 0.22f else 0.28f
+
+    Card(
+        modifier = modifier
+            .clip(shape)
+            .drawBehind {
+                drawRect(color = fillColor)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(orbPrimary.copy(alpha = orbPrimary.alpha * cornerGlowFactor), Color.Transparent),
+                        center = Offset(size.width * 0.10f, 0f),
+                        radius = size.maxDimension * 0.65f
+                    ),
+                    radius = size.maxDimension * 0.65f,
+                    center = Offset(size.width * 0.10f, 0f)
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(sheenColor, Color.Transparent),
+                        startY = 0f,
+                        endY = size.height * 0.40f
+                    )
+                )
+            },
+        shape = shape,
+        colors = CardDefaults.cardColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = border ?: BorderStroke(1.25.dp, liquidGlassBorderBrush()),
+        content = content
+    )
+}
+
+/**
+ * Dialog surface container that upgrades automatically to frosted iOS Liquid Glass when enabled:
+ * - Android 12+ (non-low-RAM): enables native real-time window backdrop blur behind the dialog.
+ * - All Android versions: renders a translucent glass body with subtle internal preset refraction,
+ *   curved top-edge specular sheen, and a crisp 1.25.dp diagonal specular rim.
+ * - Liquid Glass off: renders standard Material 3 elevated Surface unchanged.
+ */
+@Composable
+fun TaelGlassDialogSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
+    content: @Composable () -> Unit
+) {
+    val moneyColors = LocalMoneyColors.current
+    val view = LocalView.current
+
+    if (!view.isInEditMode) {
+        SideEffect {
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                runCatching {
+                    if (moneyColors.isLiquidGlass) {
+                        dialogWindow.setDimAmount(if (moneyColors.isDarkTheme) 0.38f else 0.24f)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && moneyColors.supportsGlassBlur) {
+                            @Suppress("DEPRECATION")
+                            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                            val lp = dialogWindow.attributes
+                            if (lp.blurBehindRadius != 64) {
+                                lp.blurBehindRadius = 64
+                                dialogWindow.attributes = lp
+                            }
+                        }
+                    } else {
+                        dialogWindow.setDimAmount(0.6f)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            @Suppress("DEPRECATION")
+                            dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                            val lp = dialogWindow.attributes
+                            if (lp.blurBehindRadius != 0) {
+                                lp.blurBehindRadius = 0
+                                dialogWindow.attributes = lp
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!moneyColors.isLiquidGlass) {
+        Surface(
+            modifier = modifier,
+            shape = shape,
+            tonalElevation = 6.dp,
+            content = content
+        )
+        return
+    }
+
+    val dialogFill = moneyColors.glassDialogSurface
+    val frostVeil = Color.White.copy(
+        alpha = when {
+            !moneyColors.isDarkTheme -> 0.14f
+            moneyColors.isAmoledBlack -> 0.02f
+            else -> 0.06f
+        }
+    )
+    val sheenMultiplier = if (moneyColors.isAmoledBlack) 0.85f else 1.15f
+    val sheenColor = moneyColors.glassSheen.copy(
+        alpha = (moneyColors.glassSheen.alpha * sheenMultiplier).coerceAtMost(0.95f)
+    )
+    val orbPrimary = moneyColors.glassOrbPrimary
+    val orbSecondary = moneyColors.glassOrbSecondary
+    val primaryOrbScale = if (moneyColors.isAmoledBlack) 0.24f else 0.56f
+    val secondaryOrbScale = if (moneyColors.isAmoledBlack) 0.18f else 0.44f
+    val borderBrush = liquidGlassBorderBrush()
+
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .drawBehind {
+                drawRect(color = dialogFill)
+                drawRect(color = frostVeil)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(orbPrimary.copy(alpha = orbPrimary.alpha * primaryOrbScale), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.08f),
+                        radius = size.maxDimension * 0.72f
+                    ),
+                    radius = size.maxDimension * 0.72f,
+                    center = Offset(size.width * 0.12f, size.height * 0.08f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(orbSecondary.copy(alpha = orbSecondary.alpha * secondaryOrbScale), Color.Transparent),
+                        center = Offset(size.width * 0.90f, size.height * 0.92f),
+                        radius = size.maxDimension * 0.64f
+                    ),
+                    radius = size.maxDimension * 0.64f,
+                    center = Offset(size.width * 0.90f, size.height * 0.92f)
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(sheenColor, Color.Transparent),
+                        startY = 0f,
+                        endY = size.height * 0.42f
+                    )
+                )
+            },
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.25.dp, borderBrush),
+        content = content
+    )
 }
 
 private fun buildDarkPresetScheme(preset: AppThemePreset) = when (preset) {
@@ -642,7 +1118,12 @@ private fun PillFieldContainer(
 ) {
     val moneyColors = LocalMoneyColors.current
     val shape = RoundedCornerShape(if (singleLine) 26.dp else 20.dp)
-    val borderColor = if (isFocused) MaterialTheme.colorScheme.primary else moneyColors.pillBorder
+    val sheenColor = moneyColors.glassSheen
+    val borderStroke = when {
+        isFocused -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        moneyColors.isLiquidGlass -> BorderStroke(1.1.dp, liquidGlassBorderBrush())
+        else -> BorderStroke(1.dp, moneyColors.pillBorder)
+    }
 
     Row(
         modifier = Modifier
@@ -650,7 +1131,22 @@ private fun PillFieldContainer(
             .heightIn(min = if (singleLine) 48.dp else 54.dp)
             .clip(shape)
             .background(moneyColors.pillContainer)
-            .border(BorderStroke(if (isFocused) 1.5.dp else 1.dp, borderColor), shape)
+            .then(
+                if (moneyColors.isLiquidGlass) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(sheenColor.copy(alpha = sheenColor.alpha * 0.65f), Color.Transparent),
+                                startY = 0f,
+                                endY = size.height * 0.55f
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(borderStroke, shape)
             .padding(
                 start = if (leadingIcon != null) 12.dp else 16.dp,
                 end = if (trailingIcon != null) 6.dp else 16.dp,
